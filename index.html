@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>DualSense Range // 4P Online 3D FPS & PS5 Haptic Lab</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Chakra+Petch:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- 3D WebGL Canvas -->
+  <canvas id="gameCanvas"></canvas>
+
+  <!-- In-Game Tactical HUD -->
+  <div id="hud">
+    <!-- Top Bar -->
+    <div class="hud-top">
+      <div class="hud-pill status-pill">
+        <span id="connDot" class="dot dot-off"></span>
+        <span id="connText">Chưa kết nối DualSense</span>
+        <span id="batteryBadge" class="mini-badge hidden">🔋 --%</span>
+      </div>
+
+      <div class="hud-pill score-pill">
+        <div class="stat-item"><span>SCORE</span><strong id="hudScore">0</strong></div>
+        <div class="stat-item"><span>ACCURACY</span><strong id="hudAcc">0%</strong></div>
+        <div class="stat-item"><span>HEADSHOTS</span><strong id="hudHs">0</strong></div>
+        <div class="stat-item"><span>SURFACE</span><strong id="hudSurface">CONCRETE</strong></div>
+      </div>
+
+      <div class="hud-actions">
+        <button id="btnRoomCopy" class="btn-chip hidden">🌐 ROOM: -- (Copy Link)</button>
+        <button id="btnToggleTouch" class="btn-chip">📱 Touch UI</button>
+        <button id="btnFullscreen" class="btn-chip">⛶</button>
+        <button id="btnConnectTop" class="btn-chip btn-accent">⚡ WebHID PS5</button>
+        <button id="btnOpenLab" class="btn-chip">🎛️ Lab <kbd>Tab</kbd></button>
+      </div>
+    </div>
+
+    <!-- Multiplayer 4-Player Scoreboard & Killfeed -->
+    <div id="mpBoard" class="mp-board hidden"></div>
+    <div id="killfeed" class="killfeed"></div>
+
+    <!-- Damage Red Vignette & Respawn Banner -->
+    <div id="damageFlash" class="damage-flash"></div>
+    <div id="respawnBanner" class="respawn-banner hidden">
+      <h2>BẠN ĐÃ BỊ HẠ GỤC</h2>
+      <p>Đang hồi sinh sau 3 giây...</p>
+    </div>
+
+    <!-- Sniper Scope Overlay (visible when ADS with RAIL-X .50) -->
+    <div id="sniperScope" class="sniper-scope hidden">
+      <div class="scope-ring">
+        <div class="scope-h"></div>
+        <div class="scope-v"></div>
+        <div class="scope-dot"></div>
+      </div>
+    </div>
+
+    <!-- Center Crosshair, Red Dot, Reload Bar & Hitmarker -->
+    <div id="crosshair">
+      <div class="ch-line ch-t"></div>
+      <div class="ch-line ch-b"></div>
+      <div class="ch-line ch-l"></div>
+      <div class="ch-line ch-r"></div>
+      <div class="ch-dot"></div>
+      <div id="redDot" class="red-dot"></div>
+      <div id="hitmarker" class="hitmarker"></div>
+      <div id="reloadBarWrap" class="reload-bar-wrap hidden">
+        <div id="reloadBarFill" class="reload-bar-fill"></div>
+      </div>
+      <div id="sprintBadge" class="sprint-badge hidden">⚡ SPRINT (L3)</div>
+    </div>
+
+    <!-- Toast Notification -->
+    <div id="toast" class="toast"></div>
+
+    <!-- Bottom HUD: Mini DualSense Telemetry + Weapon & Ammo -->
+    <div class="hud-bottom">
+      <!-- Live Mini Telemetry -->
+      <div class="hud-card mini-telemetry">
+        <div class="mini-row">
+          <span>L2 ADS</span>
+          <div class="bar-track"><div id="barL2" class="bar-fill bar-cyan"></div></div>
+        </div>
+        <div class="mini-row">
+          <span>R2 FIRE</span>
+          <div class="bar-track"><div id="barR2" class="bar-fill bar-amber"></div></div>
+        </div>
+        <div class="mini-row">
+          <span>HAPTIC L</span>
+          <div class="bar-track"><div id="barMotorL" class="bar-fill bar-violet"></div></div>
+        </div>
+        <div class="mini-row">
+          <span>HAPTIC R</span>
+          <div class="bar-track"><div id="barMotorR" class="bar-fill bar-emerald"></div></div>
+        </div>
+        <div class="mini-meta">
+          <span id="hudHpText" class="hp-text">❤️ HP 100</span>
+          <span id="gyroIndicator">GYRO: OFF</span>
+          <span id="lightbarPreview" class="lb-swatch"></span>
+        </div>
+      </div>
+
+      <!-- Weapon Selector Strip -->
+      <div class="weapon-strip" id="weaponStrip"></div>
+
+      <!-- Active Weapon & Ammo -->
+      <div class="hud-card ammo-card">
+        <div class="weapon-meta">
+          <span id="hudWeaponCat" class="weapon-cat">FULL-AUTO ASSAULT RIFLE</span>
+          <h2 id="hudWeaponName">VX-47 CARBINE</h2>
+          <p id="hudTriggerInfo" class="trigger-info">R2: Vibration Kick (19Hz)</p>
+        </div>
+        <div class="ammo-readout">
+          <span id="hudAmmo" class="ammo-cur">30</span>
+          <span class="ammo-sep">/</span>
+          <span id="hudMag" class="ammo-max">30</span>
+        </div>
+        <div id="reloadBadge" class="reload-badge hidden">ĐANG NẠP ĐẠN...</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Start / Pause Welcome Overlay -->
+  <div id="startOverlay" class="overlay">
+    <div class="modal-card start-card">
+      <div class="brand-tag">PLAYSTATION 5 DUALSENSE • 3D FPS TEST RANGE</div>
+      <h1>DUALSENSE RANGE 3D</h1>
+      <p class="subtitle">
+        Phòng tập bắn 3D chuyên test đầy đủ tính năng tay cầm PS5: <strong>Adaptive Triggers (L2/R2)</strong>,
+        <strong>Dual Haptic Motors</strong>, <strong>RGB Lightbar</strong>, <strong>5 Player LEDs</strong>,
+        <strong>Gyro Aim 6 trục</strong> và <strong>bề mặt phản hồi xúc giác</strong>.
+      </p>
+
+      <div class="mp-lobby-box">
+        <div class="mp-inputs">
+          <input id="inpPlayerName" type="text" maxlength="14" placeholder="Tên của bạn (VD: Player 1)" />
+          <input id="inpRoomCode" type="text" maxlength="8" placeholder="Mã phòng (VD: ARENA1)" value="ARENA1" />
+          <button id="btnRandomRoom" class="btn-chip" title="Tạo mã phòng ngẫu nhiên">🎲 Ngẫu nhiên</button>
+        </div>
+        <div class="connect-box">
+          <button id="btnJoinOnline" class="btn-primary">
+            🌐 Vào Phòng Online (Tối đa 4 người)
+          </button>
+          <button id="btnConnectHid" class="btn-secondary">
+            🎮 Kết nối PS5 DualSense (WebHID)
+          </button>
+          <button id="btnPlayNow" class="btn-secondary">
+            ▶ Tập bắn 1 mình (Offline)
+          </button>
+        </div>
+      </div>
+      <p id="hidHint" class="hint-text">
+        💡 Dùng <strong>Chrome / Edge</strong> trên PC (cắm cáp USB-C hoặc Bluetooth). Nhấn nút WebHID để mở khoá kháng lực cò L2/R2, đèn Lightbar & Gyro Aim.
+      </p>
+
+      <div class="controls-grid">
+        <div class="ctrl-group">
+          <h3>Tay cầm PS5 DualSense</h3>
+          <ul>
+            <li><span>L-Stick / L3</span> Di chuyển / Chạy nhanh</li>
+            <li><span>R-Stick / ▲ D-Pad</span> Ngắm / Bật tắt Gyro Aim</li>
+            <li><span>L2 / R2</span> Ngắm ADS / Bắn (Adaptive Trigger)</li>
+            <li><span>□ Square / × Cross</span> Nạp đạn / Nhảy</li>
+            <li><span>L1 / R1 / △</span> Đổi 5 loại súng</li>
+            <li><span>Options</span> Mở Haptic Test Lab</li>
+          </ul>
+        </div>
+        <div class="ctrl-group">
+          <h3>Chuột & Bàn phím (Dự phòng)</h3>
+          <ul>
+            <li><span>W A S D / Shift</span> Di chuyển / Chạy</li>
+            <li><span>Chuột / Trái / Phải</span> Ngắm / Bắn / ADS</li>
+            <li><span>1 – 5 / R / Space</span> Đổi súng / Nạp đạn / Nhảy</li>
+            <li><span>Tab</span> Mở Haptic Test Lab</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- DualSense Haptic Test Lab Drawer / Modal -->
+  <div id="labOverlay" class="overlay hidden">
+    <div class="modal-card lab-card">
+      <div class="lab-header">
+        <div>
+          <span class="brand-tag">DUALSENSE TELEMETRY & HAPTIC LAB</span>
+          <h2>Phòng Lab Test Chức Năng Tay Cầm PS5</h2>
+        </div>
+        <div class="lab-header-actions">
+          <button id="btnLabConnect" class="btn-chip btn-accent">⚡ Kết nối WebHID</button>
+          <button id="btnCloseLab" class="btn-primary btn-sm">▶ Quay lại Game</button>
+        </div>
+      </div>
+
+      <div class="lab-grid">
+        <!-- Column 1: Live Telemetry -->
+        <section class="lab-section">
+          <h3>1. Cảm biến & Input trực tiếp</h3>
+          <div class="sticks-row">
+            <div class="stick-box">
+              <div class="stick-pad"><div id="dotL" class="stick-dot"></div></div>
+              <span>Left Stick</span>
+              <code id="valL">0.00, 0.00</code>
+            </div>
+            <div class="stick-box">
+              <div class="stick-pad"><div id="dotR" class="stick-dot"></div></div>
+              <span>Right Stick</span>
+              <code id="valR">0.00, 0.00</code>
+            </div>
+          </div>
+
+          <div class="telemetry-list">
+            <div class="tele-row"><span>L2 Analog</span><strong id="teleL2">0%</strong></div>
+            <div class="tele-row"><span>R2 Analog</span><strong id="teleR2">0%</strong></div>
+            <div class="tele-row"><span>Gyro (Pitch/Yaw/Roll)</span><strong id="teleGyro">0.00 / 0.00 / 0.00</strong></div>
+            <div class="tele-row"><span>Touchpad</span><strong id="teleTouch">Inactive</strong></div>
+            <div class="tele-row"><span>Giao thức</span><strong id="teleTransport">NONE</strong></div>
+          </div>
+
+          <div class="setting-row">
+            <label>Cường độ rung Haptic <span id="lblHaptic">100%</span></label>
+            <input id="rngHaptic" type="range" min="0" max="100" value="100" />
+          </div>
+          <div class="setting-row">
+            <label>Lực kháng cò Adaptive Trigger <span id="lblTrig">100%</span></label>
+            <input id="rngTrig" type="range" min="0" max="100" value="100" />
+          </div>
+          <div class="setting-row">
+            <label>Độ nhạy ngắm R-Stick <span id="lblSens">2.4</span></label>
+            <input id="rngSens" type="range" min="0.8" max="5.0" step="0.1" value="2.4" />
+          </div>
+          <label class="toggle-row">
+            <input id="chkGyro" type="checkbox" />
+            <span>Bật Gyro Aim 6 trục (cần WebHID)</span>
+          </label>
+        </section>
+
+        <!-- Column 2: Adaptive Triggers Manual Tester -->
+        <section class="lab-section">
+          <h3>2. Adaptive Triggers (L2 & R2)</h3>
+          <label class="toggle-row">
+            <input id="chkLabOverride" type="checkbox" />
+            <span>Ghi đè Trigger thủ công (tắt auto theo súng)</span>
+          </label>
+
+          <div class="trig-panel">
+            <h4>Cò Phải (R2 — Official PS5 Opcodes)</h4>
+            <select id="selR2Mode">
+              <option value="off">Off (0x05 • Tự do 100%)</option>
+              <option value="weapon" selected>Weapon (0x25 • Nấc cò súng sắc gọn)</option>
+              <option value="vibration">Vibration (0x26 • Giật liên thanh theo Hz)</option>
+              <option value="feedback">Feedback (0x21 • Kháng lực êm)</option>
+            </select>
+            <div class="mini-sliders">
+              <label>Start Zone (2–7) <input id="r2P1" type="range" min="0" max="8" value="2" /></label>
+              <label>End Zone / Amp (1–8) <input id="r2P2" type="range" min="1" max="8" value="5" /></label>
+              <label>Strength (1–8) / Freq Hz <input id="r2P3" type="range" min="1" max="35" value="4" /></label>
+            </div>
+          </div>
+
+          <div class="trig-panel">
+            <h4>Cò Trái (L2 — Mặc định Tự do)</h4>
+            <select id="selL2Mode">
+              <option value="off" selected>Off (0x05 • Nhẹ như không)</option>
+              <option value="weapon">Weapon (0x25 • Nấc cò)</option>
+              <option value="vibration">Vibration (0x26 • Rung)</option>
+              <option value="feedback">Feedback (0x21 • Kháng lực êm)</option>
+            </select>
+            <div class="mini-sliders">
+              <label>Start Zone (0–8) <input id="l2P1" type="range" min="0" max="8" value="3" /></label>
+              <label>End Zone / Amp (1–8) <input id="l2P2" type="range" min="1" max="8" value="3" /></label>
+              <label>Strength (1–8) / Freq Hz <input id="l2P3" type="range" min="1" max="35" value="3" /></label>
+            </div>
+          </div>
+        </section>
+
+        <!-- Column 3: Haptic Presets & LEDs -->
+        <section class="lab-section">
+          <h3>3. Test Rung Haptic & Đèn LED</h3>
+          <div class="preset-grid">
+            <button class="btn-preset" data-motor="left">🔊 Motor Trái (Bass Nặng)</button>
+            <button class="btn-preset" data-motor="right">⚡ Motor Phải (Sắc Nhọn)</button>
+            <button class="btn-preset" data-preset="explosion">💥 Vụ Nổ (Explosion)</button>
+            <button class="btn-preset" data-preset="heartbeat">💓 Nhịp Tim (Heartbeat)</button>
+            <button class="btn-preset" data-preset="raindrops">🌧️ Hạt Mưa (Raindrops)</button>
+            <button class="btn-preset" data-preset="engine">🏎️ Rồ Ga (Engine Rev)</button>
+            <button class="btn-preset" data-preset="reload">🔫 Nạp Đạn (Reload)</button>
+            <button class="btn-preset" data-preset="shotgun_pump">🔥 Lên Đạn Shotgun</button>
+          </div>
+
+          <div class="led-panel">
+            <h4>RGB Lightbar</h4>
+            <div class="color-row">
+              <input id="inpLightbar" type="color" value="#00d2ff" />
+              <button class="swatch" data-rgb="0,210,255" style="background:#00d2ff"></button>
+              <button class="swatch" data-rgb="255,64,48" style="background:#ff4030"></button>
+              <button class="swatch" data-rgb="16,240,145" style="background:#10f091"></button>
+              <button class="swatch" data-rgb="170,85,255" style="background:#aa55ff"></button>
+              <button class="swatch" data-rgb="255,168,0" style="background:#ffa800"></button>
+            </div>
+
+            <h4>5 Player LEDs (Dưới Touchpad)</h4>
+            <div class="player-leds" id="playerLedsGroup">
+              <button class="led-btn active" data-bit="1">1</button>
+              <button class="led-btn active" data-bit="2">2</button>
+              <button class="led-btn active" data-bit="4">3</button>
+              <button class="led-btn active" data-bit="8">4</button>
+              <button class="led-btn active" data-bit="16">5</button>
+            </div>
+
+            <h4>Mute Button LED</h4>
+            <div class="mute-row">
+              <button class="btn-chip mute-btn" data-mute="0">Tắt</button>
+              <button class="btn-chip mute-btn" data-mute="1">Sáng cố định</button>
+              <button class="btn-chip mute-btn" data-mute="2">Nhấp nháy</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- CoD Mobile Touch Controls Layer -->
+  <div id="mobileControls" class="mobile-controls hidden">
+    <div id="touchJoyZone" class="touch-joy-zone">
+      <div id="touchJoyBase" class="touch-joy-base">
+        <div id="touchJoyKnob" class="touch-joy-knob"></div>
+      </div>
+    </div>
+    <div id="touchLookZone" class="touch-look-zone"></div>
+
+    <div class="mobile-actions">
+      <button id="mBtnFire" class="m-btn m-btn-fire">🔥<br>BẮN</button>
+      <button id="mBtnAds" class="m-btn m-btn-ads">🎯<br>ADS</button>
+      <button id="mBtnJump" class="m-btn m-btn-jump">⬆<br>NHẢY</button>
+      <button id="mBtnSlide" class="m-btn m-btn-slide">💨<br>TRƯỢT</button>
+      <button id="mBtnReload" class="m-btn m-btn-reload">🔄</button>
+      <button id="mBtnWeapon" class="m-btn m-btn-weapon">🔫</button>
+    </div>
+  </div>
+
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>

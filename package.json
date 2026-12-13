@@ -1,0 +1,15 @@
+{
+  "name": "dualsense-range-3d-multiplayer",
+  "version": "2.0.0",
+  "description": "4-Player Online 3D FPS Arena with PS5 DualSense WebHID Haptics & Mobile Touch Controls",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
