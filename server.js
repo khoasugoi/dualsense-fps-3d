@@ -17,19 +17,45 @@ const MIME_TYPES = {
 };
 
 const PLAYER_COLORS = ['#00d2ff', '#ff4769', '#10f091', '#ffa800'];
-const SPAWN_POINTS = [
-  { x: -12, y: 1.7, z: 16, yaw: -0.35 },
-  { x: 12, y: 1.7, z: 16, yaw: 0.35 },
-  { x: -12, y: 1.7, z: -22, yaw: -2.75 },
-  { x: 12, y: 1.7, z: -22, yaw: 2.75 },
+
+// 6 well-separated spawn points for the 2-Story FFA Arena
+const FFA_SPAWN_POINTS = [
+  { x: -18, y: 1.7, z: 18, yaw: -0.75 },
+  { x: 18, y: 1.7, z: 18, yaw: 0.75 },
+  { x: -18, y: 1.7, z: -18, yaw: -2.35 },
+  { x: 18, y: 1.7, z: -18, yaw: 2.35 },
+  { x: 0, y: 1.7, z: 20, yaw: 0 },
+  { x: 0, y: 1.7, z: -20, yaw: Math.PI },
 ];
 
-// HTTP static file server
+const rooms = new Map(); // roomCode -> Map<playerId, playerObj>
+
+function getRoomListSummary() {
+  const list = [];
+  for (const [code, players] of rooms.entries()) {
+    list.push({
+      code,
+      count: players.size,
+      maxPlayers: MAX_PLAYERS_PER_ROOM,
+    });
+  }
+  return list;
+}
+
+// HTTP static file server + /api/rooms endpoint
 const server = http.createServer((req, res) => {
   const urlPath = (req.url || '/').split('?')[0];
-  let filePath = path.join(__dirname, urlPath === '/' ? 'index.html' : urlPath);
 
-  // Prevent directory traversal
+  if (urlPath === '/api/rooms') {
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    res.end(JSON.stringify({ rooms: getRoomListSummary() }));
+    return;
+  }
+
+  const filePath = path.join(__dirname, urlPath === '/' ? 'index.html' : urlPath);
   if (!filePath.startsWith(__dirname)) {
     res.writeHead(403);
     res.end('Forbidden');
@@ -53,18 +79,38 @@ const server = http.createServer((req, res) => {
 
 // WebSocket 4-Player Room Manager
 const wss = new WebSocketServer({ server });
-const rooms = new Map(); // roomCode -> Map<playerId, playerObj>
 let nextPlayerId = 1;
 
 function getOrCreateRoom(code) {
-  const clean = String(code || 'ARENA1')
+  let clean = String(code || '')
     .toUpperCase()
     .replace(/[^A-Z0-9]/g, '')
-    .slice(0, 8) || 'ARENA1';
+    .slice(0, 8);
+  if (!clean) {
+    clean = String(Math.floor(1000 + Math.random() * 9000));
+  }
   if (!rooms.has(clean)) {
     rooms.set(clean, new Map());
   }
   return { code: clean, players: rooms.get(clean) };
+}
+
+function pickSafestSpawn(roomPlayers, excludeId = null) {
+  let best = FFA_SPAWN_POINTS[0];
+  let bestMinDist = -1;
+  for (const sp of FFA_SPAWN_POINTS) {
+    let minDist = Infinity;
+    for (const [pid, p] of roomPlayers.entries()) {
+      if (pid === excludeId || !p.alive) continue;
+      const d = Math.hypot(sp.x - p.x, sp.z - p.z);
+      if (d < minDist) minDist = d;
+    }
+    if (minDist > bestMinDist) {
+      bestMinDist = minDist;
+      best = sp;
+    }
+  }
+  return best;
 }
 
 function broadcastRoom(roomCode, payload, excludeId = null) {
@@ -74,6 +120,15 @@ function broadcastRoom(roomCode, payload, excludeId = null) {
   for (const [pid, p] of room.entries()) {
     if (pid !== excludeId && p.ws.readyState === 1) {
       p.ws.send(raw);
+    }
+  }
+}
+
+function broadcastRoomListToAll() {
+  const raw = JSON.stringify({ type: 'room_list', rooms: getRoomListSummary() });
+  for (const client of wss.clients) {
+    if (client.readyState === 1) {
+      client.send(raw);
     }
   }
 }
@@ -99,10 +154,28 @@ function serializePlayer(p) {
   };
 }
 
+// CoD-style Auto Health Regen loop: after 4s without taking damage, heal +12 HP every 400ms
+setInterval(() => {
+  const now = Date.now();
+  for (const [roomCode, room] of rooms.entries()) {
+    for (const p of room.values()) {
+      if (p.alive && p.hp < 100 && now - p.lastDamagedAt >= 4000) {
+        p.hp = Math.min(100, p.hp + 12);
+        if (p.ws.readyState === 1) {
+          p.ws.send(JSON.stringify({ type: 'player_regen', id: p.id, hp: p.hp }));
+        }
+      }
+    }
+  }
+}, 400);
+
 wss.on('connection', (ws) => {
   const playerId = `P${nextPlayerId++}`;
   let currentRoomCode = null;
   let player = null;
+
+  // Immediately push live room list to newly connected lobby clients
+  ws.send(JSON.stringify({ type: 'room_list', rooms: getRoomListSummary() }));
 
   ws.on('message', (raw) => {
     let msg;
@@ -112,8 +185,12 @@ wss.on('connection', (ws) => {
       return;
     }
 
+    if (msg.type === 'list_rooms') {
+      ws.send(JSON.stringify({ type: 'room_list', rooms: getRoomListSummary() }));
+      return;
+    }
+
     if (msg.type === 'join') {
-      // Leave previous room if any
       if (currentRoomCode && rooms.has(currentRoomCode)) {
         rooms.get(currentRoomCode).delete(playerId);
         broadcastRoom(currentRoomCode, { type: 'player_left', id: playerId });
@@ -124,17 +201,16 @@ wss.on('connection', (ws) => {
       if (players.size >= MAX_PLAYERS_PER_ROOM) {
         ws.send(JSON.stringify({
           type: 'error',
-          message: `Phòng ${code} đã đủ ${MAX_PLAYERS_PER_ROOM} người! Hãy tạo mã phòng khác.`,
+          message: `Phòng ${code} đã đủ ${MAX_PLAYERS_PER_ROOM} người!`,
         }));
         return;
       }
 
-      // Pick first free slot (0..3)
       const usedSlots = new Set([...players.values()].map((p) => p.slot));
       let slot = 0;
       while (usedSlots.has(slot) && slot < MAX_PLAYERS_PER_ROOM) slot++;
 
-      const spawn = SPAWN_POINTS[slot % SPAWN_POINTS.length];
+      const spawn = pickSafestSpawn(players, playerId);
       const cleanName = String(msg.name || `Player ${slot + 1}`).trim().slice(0, 14) || `Player ${slot + 1}`;
 
       player = {
@@ -155,12 +231,12 @@ wss.on('connection', (ws) => {
         alive: true,
         kills: 0,
         deaths: 0,
+        lastDamagedAt: 0,
       };
 
       currentRoomCode = code;
       players.set(playerId, player);
 
-      // Send welcome with existing room roster
       ws.send(JSON.stringify({
         type: 'welcome',
         id: playerId,
@@ -171,11 +247,12 @@ wss.on('connection', (ws) => {
         players: [...players.values()].map(serializePlayer),
       }));
 
-      // Notify others
       broadcastRoom(code, {
         type: 'player_joined',
         player: serializePlayer(player),
       }, playerId);
+
+      broadcastRoomListToAll();
       return;
     }
 
@@ -202,6 +279,7 @@ wss.on('connection', (ws) => {
         crouching: player.crouching,
         sliding: player.sliding,
         weaponIndex: player.weaponIndex,
+        step: !!msg.step,
       }, playerId);
     } else if (msg.type === 'shoot') {
       broadcastRoom(currentRoomCode, {
@@ -211,6 +289,7 @@ wss.on('connection', (ws) => {
         start: msg.start,
         end: msg.end,
         color: msg.color,
+        isMelee: !!msg.isMelee,
       }, playerId);
     } else if (msg.type === 'hit_player') {
       const room = rooms.get(currentRoomCode);
@@ -219,7 +298,9 @@ wss.on('connection', (ws) => {
 
       const dmg = Math.max(1, Math.min(200, Math.round(Number(msg.damage) || 25)));
       const isHead = !!msg.headshot;
+      const isMelee = !!msg.isMelee;
       victim.hp = Math.max(0, victim.hp - dmg);
+      victim.lastDamagedAt = Date.now();
 
       broadcastRoom(currentRoomCode, {
         type: 'player_damaged',
@@ -228,6 +309,7 @@ wss.on('connection', (ws) => {
         hp: victim.hp,
         damage: dmg,
         headshot: isHead,
+        isMelee,
       });
 
       if (victim.hp <= 0) {
@@ -242,22 +324,23 @@ wss.on('connection', (ws) => {
           attackerId: player.id,
           attackerName: player.name,
           headshot: isHead,
+          isMelee,
           weaponName: String(msg.weaponName || ''),
           players: [...room.values()].map(serializePlayer),
         });
 
-        // Respawn victim after 3 seconds
         const roomRef = currentRoomCode;
         setTimeout(() => {
           const r = rooms.get(roomRef);
           if (!r || !r.has(victim.id)) return;
-          const sp = SPAWN_POINTS[Math.floor(Math.random() * SPAWN_POINTS.length)];
+          const sp = pickSafestSpawn(r, victim.id);
           victim.hp = 100;
           victim.alive = true;
           victim.x = sp.x;
           victim.y = sp.y;
           victim.z = sp.z;
           victim.yaw = sp.yaw;
+          victim.lastDamagedAt = 0;
           broadcastRoom(roomRef, {
             type: 'player_respawn',
             id: victim.id,
@@ -281,6 +364,7 @@ wss.on('connection', (ws) => {
       if (rooms.get(currentRoomCode).size === 0) {
         rooms.delete(currentRoomCode);
       }
+      broadcastRoomListToAll();
     }
   });
 });

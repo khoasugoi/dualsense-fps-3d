@@ -80,6 +80,11 @@ WEAPONS.forEach((w, idx) => {
 
 const hudHpText = document.getElementById('hudHpText');
 const mpBoard = document.getElementById('mpBoard');
+const scoreboardOverlay = document.getElementById('scoreboardOverlay');
+const sbRoomInfo = document.getElementById('sbRoomInfo');
+const sbBody = document.getElementById('sbBody');
+const roomListBox = document.getElementById('roomListBox');
+const roomCountBadge = document.getElementById('roomCountBadge');
 const killfeed = document.getElementById('killfeed');
 const damageFlash = document.getElementById('damageFlash');
 const respawnBanner = document.getElementById('respawnBanner');
@@ -87,14 +92,10 @@ const btnRoomCopy = document.getElementById('btnRoomCopy');
 const btnToggleTouch = document.getElementById('btnToggleTouch');
 const btnFullscreen = document.getElementById('btnFullscreen');
 const inpPlayerName = document.getElementById('inpPlayerName');
-const inpRoomCode = document.getElementById('inpRoomCode');
 const mobileControlsEl = document.getElementById('mobileControls');
 
-// Auto-fill room code from ?room=XXXX invite link
 const urlParams = new URLSearchParams(window.location.search);
-if (urlParams.get('room')) {
-  inpRoomCode.value = urlParams.get('room').toUpperCase().slice(0, 8);
-}
+const invitedRoom = urlParams.get('room') ? urlParams.get('room').toUpperCase().slice(0, 8) : null;
 
 let dmgTimer = null;
 function flashDamage() {
@@ -111,9 +112,55 @@ function addKillfeed(text, isHs = false) {
   setTimeout(() => item.remove(), 4500);
 }
 
+function getPlayerName() {
+  return (inpPlayerName.value || `Player${Math.floor(Math.random() * 90 + 10)}`).trim();
+}
+
+async function joinRoomAndPlay(code) {
+  try {
+    await net.connectAndJoin(code, getPlayerName());
+    game.loadMap('ffa');
+    startOverlay.classList.add('hidden');
+    game.setPaused(false);
+    if (!mobile.enabled) game.requestPointerLock();
+  } catch (err) {
+    showToast(err.message || 'Lỗi kết nối phòng Online!');
+  }
+}
+
+function renderRoomList(rooms) {
+  roomCountBadge.textContent = `${rooms.length} phòng`;
+  if (!rooms || rooms.length === 0) {
+    roomListBox.innerHTML = `<div class="room-empty">Chưa có phòng nào — bấm <b>＋ Tạo phòng mới</b> để mở đấu trường!</div>`;
+    return;
+  }
+  roomListBox.innerHTML = '';
+  for (const r of rooms) {
+    const isFull = r.count >= r.maxPlayers;
+    const row = document.createElement('div');
+    row.className = 'room-item';
+    row.innerHTML = `
+      <div class="room-item-info">
+        <strong>#${r.code}</strong>
+        <span class="room-slots ${isFull ? 'full' : ''}">${r.count}/${r.maxPlayers} người</span>
+      </div>
+      <button class="btn-chip ${isFull ? '' : 'btn-accent'}" ${isFull ? 'disabled' : ''}>
+        ${isFull ? 'Đầy' : 'Vào phòng'}
+      </button>
+    `;
+    const btn = row.querySelector('button');
+    if (!isFull) {
+      btn.addEventListener('click', () => joinRoomAndPlay(r.code));
+    }
+    roomListBox.appendChild(row);
+  }
+}
+
 function renderScoreboard(playersMap) {
   if (!playersMap || playersMap.size === 0) {
     mpBoard.classList.add('hidden');
+    sbRoomInfo.textContent = 'OFFLINE RANGE';
+    sbBody.innerHTML = `<tr class="is-self"><td>${getPlayerName()}</td><td>${game.stats.hits}</td><td>0</td><td>-</td><td>100</td></tr>`;
     return;
   }
   mpBoard.classList.remove('hidden');
@@ -127,23 +174,42 @@ function renderScoreboard(playersMap) {
       </div>`
     )
     .join('');
+
+  sbRoomInfo.textContent = `PHÒNG #${net.roomCode} (${playersMap.size}/4)`;
+  sbBody.innerHTML = sorted
+    .map((p) => {
+      const k = p.kills || 0;
+      const d = p.deaths || 0;
+      const kd = d === 0 ? k.toFixed(1) : (k / d).toFixed(2);
+      return `<tr class="${p.id === net.playerId ? 'is-self' : ''}">
+        <td><span class="mp-name"><i class="mp-dot" style="background:${p.color}"></i>${p.name}</span></td>
+        <td>${k}</td>
+        <td>${d}</td>
+        <td>${kd}</td>
+        <td>${p.alive === false ? '0' : (p.hp ?? 100)}</td>
+      </tr>`;
+    })
+    .join('');
+
   if (net.roomCode) {
     btnRoomCopy.classList.remove('hidden');
-    btnRoomCopy.textContent = `🌐 ${net.roomCode} (${playersMap.size}/4) • Copy Link`;
+    btnRoomCopy.textContent = `🌐 #${net.roomCode} (${playersMap.size}/4) • Copy`;
   }
 }
 
 const net = new MultiplayerClient({
+  onRoomList: (rooms) => renderRoomList(rooms),
   onWelcome: (msg) => {
+    game.loadMap('ffa');
     game.setSpawn(msg.spawn);
     game.syncRemotePlayers(msg.players, msg.id);
     renderScoreboard(net.players);
-    showToast(`Đã vào phòng ${msg.room} (${msg.players.length}/4 người)!`);
+    showToast(`Đã vào phòng #${msg.room} (${msg.players.length}/4)!`);
   },
   onPlayerJoined: (p) => {
     game.addRemotePlayer(p);
     renderScoreboard(net.players);
-    addKillfeed(`➕ ${p.name} vừa vào phòng`);
+    addKillfeed(`+ ${p.name} vào phòng`);
   },
   onPlayerLeft: (id) => {
     game.removeRemotePlayer(id);
@@ -156,20 +222,25 @@ const net = new MultiplayerClient({
       game.onLocalDamaged(msg.hp, msg.damage);
       flashDamage();
     }
+    renderScoreboard(net.players);
+  },
+  onPlayerRegen: (msg) => {
+    if (msg.id === net.playerId) {
+      game.onLocalRegen(msg.hp);
+    }
   },
   onPlayerKilled: (msg) => {
     game.onPlayerKilled(msg, net.playerId);
     renderScoreboard(net.players);
-    addKillfeed(
-      `${msg.attackerName} ${msg.headshot ? '🎯 HEADSHOT' : '🔫'} ${msg.victimName}`,
-      msg.headshot
-    );
+    const icon = msg.isMelee ? '[DAO]' : msg.headshot ? '[HS]' : '->';
+    addKillfeed(`${msg.attackerName} ${icon} ${msg.victimName}`, msg.headshot || msg.isMelee);
     if (msg.victimId === net.playerId) {
       respawnBanner.classList.remove('hidden');
     }
   },
   onPlayerRespawn: (msg) => {
     game.onPlayerRespawn(msg, net.playerId);
+    renderScoreboard(net.players);
     if (msg.id === net.playerId) {
       respawnBanner.classList.add('hidden');
       showToast('Đã hồi sinh!');
@@ -183,6 +254,17 @@ const game = new FPSGame(canvas, ds, {
   onHit: flashHitmarker,
   onDamage: flashDamage,
   onToast: showToast,
+  onScoreboard: (mode) => {
+    if (!startOverlay.classList.contains('hidden')) return;
+    if (mode === 'toggle') {
+      scoreboardOverlay.classList.toggle('hidden');
+    } else {
+      scoreboardOverlay.classList.toggle('hidden', !mode);
+    }
+    if (!scoreboardOverlay.classList.contains('hidden')) {
+      renderScoreboard(net.players);
+    }
+  },
   onToggleLab: () => {
     if (!startOverlay.classList.contains('hidden')) return;
     const isHidden = labOverlay.classList.contains('hidden');
@@ -225,8 +307,8 @@ const game = new FPSGame(canvas, ds, {
     hudWeaponCat.textContent = s.weapon.category;
     hudWeaponName.textContent = s.weapon.name;
     hudTriggerInfo.textContent = s.weapon.triggerLabel;
-    hudAmmo.textContent = s.ammo;
-    hudMag.textContent = s.magSize;
+    hudAmmo.textContent = s.weapon.isMelee ? '∞' : s.ammo;
+    hudMag.textContent = s.weapon.isMelee ? '∞' : s.magSize;
     reloadBadge.classList.toggle('hidden', !s.reloading);
 
     // Red Dot ADS, Sniper Scope, Reload Progress Bar & Sprint Indicator
@@ -303,10 +385,11 @@ document.getElementById('btnConnectTop').addEventListener('click', handleConnect
 document.getElementById('btnLabConnect').addEventListener('click', handleConnectHid);
 
 document.getElementById('btnPlayNow').addEventListener('click', () => {
+  game.loadMap('range');
+  game.setSpawn({ x: 0, y: 1.7, z: 14, yaw: 0 });
   startOverlay.classList.add('hidden');
   game.setPaused(false);
-  game.requestPointerLock();
-  showToast('Click vào màn hình để khoá chuột, hoặc dùng trực tiếp tay cầm PS5!');
+  if (!mobile.enabled) game.requestPointerLock();
 });
 
 canvas.addEventListener('click', () => {
@@ -459,33 +542,30 @@ game.attachNetwork(net);
 const mobile = new MobileTouchController(mobileControlsEl, {
   onLook: (dx, dy) => game.applyTouchLook(dx, dy),
   onFireTap: () => {
-    if (!WEAPONS[game.weaponIndex].auto) game.tryFire();
+    const w = WEAPONS[game.weaponIndex];
+    if (w.isMelee) game.performMelee();
+    else if (!w.auto) game.tryFire();
   },
   onJump: () => game.triggerJump(),
   onCrouchSlide: () => game.triggerCrouchOrSlide(),
   onReload: () => game.startReload(),
   onNextWeapon: () => game.selectWeapon(game.weaponIndex + 1),
+  onMelee: () => game.performMelee(),
 });
 game.attachMobile(mobile);
 
-document.getElementById('btnRandomRoom').addEventListener('click', () => {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let code = '';
-  for (let i = 0; i < 4; i++) code += chars[Math.floor(Math.random() * chars.length)];
-  inpRoomCode.value = code;
+document.getElementById('btnCreateRoom').addEventListener('click', () => {
+  const randomNumericCode = String(Math.floor(1000 + Math.random() * 9000));
+  joinRoomAndPlay(randomNumericCode);
 });
 
-document.getElementById('btnJoinOnline').addEventListener('click', async () => {
-  const room = (inpRoomCode.value || 'ARENA1').trim().toUpperCase();
-  const name = (inpPlayerName.value || `Player${Math.floor(Math.random() * 90 + 10)}`).trim();
-  try {
-    await net.connectAndJoin(room, name);
-    startOverlay.classList.add('hidden');
-    game.setPaused(false);
-    if (!mobile.enabled) game.requestPointerLock();
-  } catch (err) {
-    showToast(err.message || 'Lỗi kết nối phòng Online!');
+// Connect WS right on login screen to stream live room list!
+net.ensureSocket().then(() => {
+  if (invitedRoom) {
+    joinRoomAndPlay(invitedRoom);
   }
+}).catch(() => {
+  roomListBox.innerHTML = `<div class="room-empty">Offline — bấm <b>Tập bắn (Offline)</b> để chơi 1 mình.</div>`;
 });
 
 btnRoomCopy.addEventListener('click', async () => {

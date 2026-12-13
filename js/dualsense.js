@@ -791,4 +791,73 @@ export class DualSenseController {
     gain.connect(ctx.destination);
     noise.start(now);
   }
+
+  playKnifeSound(hit = false) {
+    const ctx = this._ensureAudio();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Crisp air swoosh
+    const len = 0.16;
+    const bufferSize = Math.floor(ctx.sampleRate * len);
+    const buf = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      const t = i / bufferSize;
+      data[i] = (Math.random() * 2 - 1) * Math.sin(t * Math.PI);
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1600, now);
+    bp.frequency.exponentialRampToValueAtTime(420, now + len);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.28, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + len);
+    noise.connect(bp);
+    bp.connect(gain);
+    gain.connect(ctx.destination);
+    noise.start(now);
+
+    if (hit) {
+      this.playTone(220, 0.07, 'sawtooth', 0.24);
+      this.playTone(980, 0.05, 'triangle', 0.18);
+    }
+  }
+
+  playSpatialShot(dist, isMelee = false) {
+    const ctx = this._ensureAudio();
+    if (!ctx) return;
+    const atten = Math.max(0.02, 1 / (1 + dist * 0.09));
+    if (isMelee) {
+      this.playTone(540, 0.06, 'triangle', 0.18 * atten);
+      return;
+    }
+    const now = ctx.currentTime;
+    const len = 0.11;
+    const bufferSize = Math.floor(ctx.sampleRate * len);
+    const buf = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * 0.26));
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = Math.max(450, 2200 - dist * 45);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.32 * atten, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + len);
+    noise.connect(lp);
+    lp.connect(gain);
+    gain.connect(ctx.destination);
+    noise.start(now);
+  }
+
+  playSpatialFootstep(dist) {
+    if (dist > 22) return;
+    const atten = Math.max(0.015, 1 / (1 + dist * 0.18));
+    this.playTone(115, 0.045, 'triangle', 0.16 * atten);
+  }
 }

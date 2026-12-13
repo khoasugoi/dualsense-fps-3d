@@ -95,7 +95,12 @@ export class FPSGame {
       streak: 0,
     };
 
-    // World entities
+    // World entities & map system ('range' = offline, 'ffa' = 2-story online arena)
+    this.mapMode = 'range';
+    this.mapGroup = new THREE.Group();
+    this.scene.add(this.mapGroup);
+    this.solidBoxes = [];     // { minX, maxX, minY, maxY, minZ, maxZ }
+    this.walkSurfaces = [];   // { minX, maxX, minZ, maxZ, getY(x, z) }
     this.targets = [];
     this.barrels = [];
     this.tracers = [];
@@ -103,26 +108,29 @@ export class FPSGame {
     this.surfacePads = [];
     this.raycaster = new THREE.Raycaster();
 
-    this._buildEnvironment();
+    // Melee state
+    this.meleeAnimTimer = 0;
+    this.lastMeleeTime = 0;
+    this.pendingStepSync = false;
+
+    this._buildLighting();
     this._buildWeapons();
-    this._spawnInitialTargets();
+    this.loadMap('range');
     this._bindInput();
 
     this.selectWeapon(this.weaponIndex, true);
     this._clock = new THREE.Clock();
   }
 
-  _buildEnvironment() {
-    // Lighting
+  _buildLighting() {
     const hemi = new THREE.HemisphereLight(0xdbeafe, 0x2c3a4f, 1.35);
     this.scene.add(hemi);
 
-    // Subtle fill light attached to camera so 3D weapon viewmodel is always crisp
     const gunFill = new THREE.PointLight(0xe0f2fe, 0.9, 6);
     gunFill.position.set(0.3, 0.4, 0.2);
     this.camera.add(gunFill);
 
-    const dir = new THREE.DirectionalLight(0xffffff, 1.1);
+    const dir = new THREE.DirectionalLight(0xffffff, 1.15);
     dir.position.set(14, 28, 16);
     dir.castShadow = true;
     dir.shadow.mapSize.set(1024, 1024);
@@ -133,26 +141,198 @@ export class FPSGame {
     dir.shadow.camera.top = 32;
     dir.shadow.camera.bottom = -32;
     this.scene.add(dir);
+  }
 
-    // Procedural tactical grid floor texture
+  loadMap(mode = 'range') {
+    this.mapMode = mode;
+    // Clear previous map
+    while (this.mapGroup.children.length > 0) {
+      this.mapGroup.remove(this.mapGroup.children[0]);
+    }
+    this.solidBoxes = [];
+    this.walkSurfaces = [];
+    this.surfacePads = [];
+    this.targets = [];
+    this.barrels = [];
+
+    if (mode === 'ffa') {
+      this._buildFFAArena();
+    } else {
+      this._buildShootingRange();
+      this._spawnInitialTargets();
+    }
+  }
+
+  _makeFloorTexture(bg = '#18202c', major = '#263347', minor = '#1f2a3a') {
     const gridCanvas = document.createElement('canvas');
     gridCanvas.width = 512;
     gridCanvas.height = 512;
     const ctx = gridCanvas.getContext('2d');
-    ctx.fillStyle = '#18202c';
+    ctx.fillStyle = bg;
     ctx.fillRect(0, 0, 512, 512);
-    ctx.strokeStyle = '#263347';
+    ctx.strokeStyle = major;
     ctx.lineWidth = 4;
     ctx.strokeRect(0, 0, 512, 512);
-    ctx.strokeStyle = '#1f2a3a';
+    ctx.strokeStyle = minor;
     ctx.lineWidth = 2;
     for (let i = 64; i < 512; i += 64) {
       ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 512); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(512, i); ctx.stroke();
     }
-    const floorTex = new THREE.CanvasTexture(gridCanvas);
-    floorTex.wrapS = THREE.RepeatWrapping;
-    floorTex.wrapT = THREE.RepeatWrapping;
+    const tex = new THREE.CanvasTexture(gridCanvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(20, 20);
+    return tex;
+  }
+
+  _addSolidBox(w, h, d, x, y, z, mat, walkableTop = true) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(x, y, z);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    this.mapGroup.add(m);
+    const minX = x - w / 2, maxX = x + w / 2;
+    const minY = y - h / 2, maxY = y + h / 2;
+    const minZ = z - d / 2, maxZ = z + d / 2;
+    this.solidBoxes.push({ minX, maxX, minY, maxY, minZ, maxZ });
+    if (walkableTop) {
+      this.walkSurfaces.push({ minX, maxX, minZ, maxZ, getY: () => maxY });
+    }
+    return m;
+  }
+
+  _buildFFAArena() {
+    // 2-Story Symmetrical Free-For-All Combat Arena (48m x 48m)
+    const floorTex = this._makeFloorTexture('#161e2b', '#2b3b52', '#1e2a3b');
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(52, 52),
+      new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.78, metalness: 0.15 })
+    );
+    floor.rotation.x = -Math.PI / 2;
+    floor.receiveShadow = true;
+    this.mapGroup.add(floor);
+
+    const wallMat = new THREE.MeshStandardMaterial({ color: 0x131b26, roughness: 0.85, metalness: 0.2 });
+    const deckMat = new THREE.MeshStandardMaterial({ color: 0x263449, roughness: 0.55, metalness: 0.35 });
+    const coverMat = new THREE.MeshStandardMaterial({ color: 0x304159, roughness: 0.55, metalness: 0.3 });
+    const accentCyan = new THREE.MeshStandardMaterial({ color: 0x00d2ff, emissive: 0x00d2ff, emissiveIntensity: 1.1 });
+    const accentAmber = new THREE.MeshStandardMaterial({ color: 0xffa800, emissive: 0xffa800, emissiveIntensity: 1.0 });
+
+    // Outer perimeter walls (arena playable bounds -23..23)
+    const addWall = (w, h, d, x, y, z) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat);
+      m.position.set(x, y, z);
+      m.receiveShadow = true;
+      this.mapGroup.add(m);
+    };
+    addWall(52, 11, 1.5, 0, 5.5, -25);
+    addWall(52, 11, 1.5, 0, 5.5, 25);
+    addWall(1.5, 11, 52, -25, 5.5, 0);
+    addWall(1.5, 11, 52, 25, 5.5, 0);
+
+    // Overhead light beams
+    for (const z of [-16, 0, 16]) {
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(36, 0.14, 0.24), new THREE.MeshBasicMaterial({ color: 0x8be9ff }));
+      strip.position.set(0, 10.2, z);
+      this.mapGroup.add(strip);
+    }
+
+    // ---- 2nd Floor Central Command Platform (y = 3.2m, 11m x 11m) ----
+    const deckH = 3.2;
+    this._addSolidBox(11, 0.5, 11, 0, deckH - 0.25, 0, deckMat, true);
+    // 4 Corner support pillars under deck
+    for (const sx of [-4.6, 4.6]) {
+      for (const sz of [-4.6, 4.6]) {
+        this._addSolidBox(1.1, deckH - 0.5, 1.1, sx, (deckH - 0.5) / 2, sz, wallMat, false);
+      }
+    }
+    // Low tactical cover walls on the 2nd floor
+    this._addSolidBox(3.4, 1.15, 0.5, 0, deckH + 0.575, -5.0, coverMat, true);
+    this._addSolidBox(3.4, 1.15, 0.5, 0, deckH + 0.575, 5.0, coverMat, true);
+    this._addSolidBox(0.5, 1.15, 3.0, -5.0, deckH + 0.575, 0, coverMat, true);
+    this._addSolidBox(0.5, 1.15, 3.0, 5.0, deckH + 0.575, 0, coverMat, true);
+
+    // Neon trim around upper deck
+    const trimN = new THREE.Mesh(new THREE.BoxGeometry(11.1, 0.12, 0.14), accentCyan);
+    trimN.position.set(0, deckH, -5.55);
+    this.mapGroup.add(trimN);
+    const trimS = trimN.clone();
+    trimS.position.set(0, deckH, 5.55);
+    this.mapGroup.add(trimS);
+
+    // ---- 2 Smooth Walkable Ramps (West & East sides going from ground to y = 3.2m) ----
+    const rampLen = 7.6;
+    const rampW = 3.2;
+    const rampAngle = Math.atan2(deckH, rampLen);
+    const rampHyp = Math.hypot(deckH, rampLen);
+
+    // West Ramp: x from -13.1 (y=0) up to -5.5 (y=3.2), z in [-1.6, 1.6]
+    const rampWMesh = new THREE.Mesh(new THREE.BoxGeometry(rampHyp, 0.35, rampW), deckMat);
+    rampWMesh.position.set(-5.5 - rampLen / 2, deckH / 2 - 0.12, 0);
+    rampWMesh.rotation.z = rampAngle;
+    rampWMesh.receiveShadow = true;
+    this.mapGroup.add(rampWMesh);
+    this.walkSurfaces.push({
+      minX: -5.5 - rampLen,
+      maxX: -5.4,
+      minZ: -rampW / 2,
+      maxZ: rampW / 2,
+      getY: (x) => Math.max(0, Math.min(deckH, ((x - (-5.5 - rampLen)) / rampLen) * deckH)),
+    });
+
+    // East Ramp: x from +13.1 (y=0) up to +5.5 (y=3.2), z in [-1.6, 1.6]
+    const rampEMesh = new THREE.Mesh(new THREE.BoxGeometry(rampHyp, 0.35, rampW), deckMat);
+    rampEMesh.position.set(5.5 + rampLen / 2, deckH / 2 - 0.12, 0);
+    rampEMesh.rotation.z = -rampAngle;
+    rampEMesh.receiveShadow = true;
+    this.mapGroup.add(rampEMesh);
+    this.walkSurfaces.push({
+      minX: 5.4,
+      maxX: 5.5 + rampLen,
+      minZ: -rampW / 2,
+      maxZ: rampW / 2,
+      getY: (x) => Math.max(0, Math.min(deckH, (((5.5 + rampLen) - x) / rampLen) * deckH)),
+    });
+
+    // ---- 2 Jump Pads (North & South launching players onto the 2nd floor!) ----
+    this._createSurfacePad('JUMP PAD', 0, -9.8, 3.6, 3.6, 0x10f091, 'jumppad');
+    this._createSurfacePad('JUMP PAD', 0, 9.8, 3.6, 3.6, 0x10f091, 'jumppad');
+
+    // ---- 4 Flanking Lane Cover Structures (symmetrical around all 4 quadrants) ----
+    const quadCovers = [
+      [-13, 1.3, -13, 4.2, 2.6, 1.2],
+      [13, 1.3, -13, 4.2, 2.6, 1.2],
+      [-13, 1.3, 13, 4.2, 2.6, 1.2],
+      [13, 1.3, 13, 4.2, 2.6, 1.2],
+      [-17, 1.1, -4, 1.2, 2.2, 4.4],
+      [17, 1.1, -4, 1.2, 2.2, 4.4],
+      [-17, 1.1, 4, 1.2, 2.2, 4.4],
+      [17, 1.1, 4, 1.2, 2.2, 4.4],
+      [-6, 0.9, -16, 3.2, 1.8, 1.0],
+      [6, 0.9, -16, 3.2, 1.8, 1.0],
+      [-6, 0.9, 16, 3.2, 1.8, 1.0],
+      [6, 0.9, 16, 3.2, 1.8, 1.0],
+    ];
+    for (const [x, y, z, w, h, d] of quadCovers) {
+      this._addSolidBox(w, h, d, x, y, z, coverMat, true);
+    }
+
+    // Glowing corner beacons for instant orientation
+    for (const [bx, bz] of [[-13, -13], [13, -13], [-13, 13], [13, 13]]) {
+      const b = new THREE.Mesh(new THREE.BoxGeometry(0.25, 2.7, 0.25), accentAmber);
+      b.position.set(bx, 1.35, bz);
+      this.mapGroup.add(b);
+    }
+
+    // 4 Explosive Barrels in hot-spot intersections
+    for (const [x, z] of [[-9, -9], [9, -9], [-9, 9], [9, 9]]) {
+      this._createBarrel(x, 0.7, z);
+    }
+  }
+
+  _buildShootingRange() {
+    const floorTex = this._makeFloorTexture();
     floorTex.repeat.set(22, 26);
 
     const floor = new THREE.Mesh(
@@ -161,9 +341,8 @@ export class FPSGame {
     );
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
-    this.scene.add(floor);
+    this.mapGroup.add(floor);
 
-    // Arena perimeter walls
     const wallMat = new THREE.MeshStandardMaterial({ color: 0x131b26, roughness: 0.85, metalness: 0.2 });
     const trimMat = new THREE.MeshStandardMaterial({
       color: 0x00d2ff,
@@ -175,42 +354,38 @@ export class FPSGame {
       const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat);
       m.position.set(x, y, z);
       m.receiveShadow = true;
-      this.scene.add(m);
+      this.mapGroup.add(m);
     };
-    addWall(76, 12, 1.5, 0, 6, -34); // Back target wall
-    addWall(76, 8, 1.5, 0, 4, 24);   // Behind player
-    addWall(1.5, 10, 60, -26, 5, -5); // Left wall
-    addWall(1.5, 10, 60, 26, 5, -5);  // Right wall
+    addWall(76, 12, 1.5, 0, 6, -34);
+    addWall(76, 8, 1.5, 0, 4, 24);
+    addWall(1.5, 10, 60, -26, 5, -5);
+    addWall(1.5, 10, 60, 26, 5, -5);
 
-    // Glowing horizontal lane trim strips
     const backTrim = new THREE.Mesh(new THREE.BoxGeometry(50, 0.18, 0.2), trimMat);
     backTrim.position.set(0, 7.2, -33.1);
-    this.scene.add(backTrim);
+    this.mapGroup.add(backTrim);
 
-    // Overhead structural arches + neon lights
     for (let z = 12; z >= -28; z -= 10) {
       const beam = new THREE.Mesh(new THREE.BoxGeometry(52, 0.5, 0.6), wallMat);
       beam.position.set(0, 10.5, z);
-      this.scene.add(beam);
+      this.mapGroup.add(beam);
 
       const strip = new THREE.Mesh(
         new THREE.BoxGeometry(22, 0.12, 0.22),
         new THREE.MeshBasicMaterial({ color: 0x8be9ff })
       );
       strip.position.set(0, 10.18, z);
-      this.scene.add(strip);
+      this.mapGroup.add(strip);
     }
 
-    // Distance marker lines on the range floor (10m, 20m, 35m)
     const distMat = new THREE.MeshBasicMaterial({ color: 0x3b82f6, transparent: true, opacity: 0.45 });
     for (const zPos of [4, -6, -18, -28]) {
       const line = new THREE.Mesh(new THREE.PlaneGeometry(46, 0.12), distMat);
       line.rotation.x = -Math.PI / 2;
       line.position.set(0, 0.015, zPos);
-      this.scene.add(line);
+      this.mapGroup.add(line);
     }
 
-    // Tactical cover blocks
     const coverMat = new THREE.MeshStandardMaterial({ color: 0x253042, roughness: 0.6, metalness: 0.3 });
     const covers = [
       [-8, 0.75, 4, 3.2, 1.5, 0.8],
@@ -219,14 +394,9 @@ export class FPSGame {
       [14, 1.1, -8, 2.4, 2.2, 1.2],
     ];
     for (const [x, y, z, w, h, d] of covers) {
-      const c = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), coverMat);
-      c.position.set(x, y, z);
-      c.castShadow = true;
-      c.receiveShadow = true;
-      this.scene.add(c);
+      this._addSolidBox(w, h, d, x, y, z, coverMat, true);
     }
 
-    // 4 Tactile Haptic Surface Pads near player area!
     this._createSurfacePad('GRAVEL', -9.5, 11.5, 4.8, 4.8, 0xb8864b, 'surface_gravel');
     this._createSurfacePad('METAL GRATE', -3.2, 11.5, 4.8, 4.8, 0x4f6d8a, 'surface_metal');
     this._createSurfacePad('WATER', 3.2, 11.5, 4.8, 4.8, 0x0ea5e9, 'surface_water');
@@ -246,7 +416,7 @@ export class FPSGame {
     const pad = new THREE.Mesh(new THREE.BoxGeometry(w, 0.08, d), mat);
     pad.position.set(x, 0.04, z);
     pad.receiveShadow = true;
-    this.scene.add(pad);
+    this.mapGroup.add(pad);
 
     // Floating label billboard using CanvasTexture
     const c = document.createElement('canvas');
@@ -269,7 +439,7 @@ export class FPSGame {
     );
     sprite.position.set(x, 0.85, z - d * 0.52);
     sprite.scale.set(2.4, 0.6, 1);
-    this.scene.add(sprite);
+    this.mapGroup.add(sprite);
 
     this.surfacePads.push({
       label,
@@ -294,8 +464,8 @@ export class FPSGame {
 
   _spawnInitialTargets() {
     // Clear existing
-    for (const t of this.targets) this.scene.remove(t.group);
-    for (const b of this.barrels) this.scene.remove(b.mesh);
+    for (const t of this.targets) this.mapGroup.remove(t.group);
+    for (const b of this.barrels) this.mapGroup.remove(b.mesh);
     this.targets = [];
     this.barrels = [];
 
@@ -371,7 +541,7 @@ export class FPSGame {
     head.userData = { targetType: 'head' };
     group.add(head);
 
-    this.scene.add(group);
+    this.mapGroup.add(group);
     const targetObj = {
       kind: 'bullseye',
       group,
@@ -407,7 +577,7 @@ export class FPSGame {
     ring.userData = { targetType: 'body' };
     group.add(ring);
 
-    this.scene.add(group);
+    this.mapGroup.add(group);
     const targetObj = {
       kind: 'drone',
       group,
@@ -444,7 +614,7 @@ export class FPSGame {
     );
     mesh.add(stripe);
 
-    this.scene.add(mesh);
+    this.mapGroup.add(mesh);
     const barrelObj = {
       kind: 'barrel',
       mesh,
@@ -466,35 +636,55 @@ export class FPSGame {
     window.addEventListener('keydown', (e) => {
       if (e.code === 'Tab') {
         e.preventDefault();
+        if (this.callbacks.onScoreboard) this.callbacks.onScoreboard(true);
+        return;
+      }
+      if (e.code === 'Escape') {
         if (this.callbacks.onToggleLab) this.callbacks.onToggleLab();
         return;
+      }
+      if (e.code === 'ShiftLeft' && !this.keys['ShiftLeft'] && !this.paused) {
+        // Default Toggle Sprint on Keyboard Shift (tap once, no need to hold!)
+        this.player.sprintToggle = !this.player.sprintToggle;
       }
       this.keys[e.code] = true;
       if (this.paused) return;
       if (e.code === 'KeyR') this.startReload();
+      if (e.code === 'KeyV') this.performMelee();
       if (e.code === 'Digit1') this.selectWeapon(0);
       if (e.code === 'Digit2') this.selectWeapon(1);
       if (e.code === 'Digit3') this.selectWeapon(2);
       if (e.code === 'Digit4') this.selectWeapon(3);
       if (e.code === 'Digit5') this.selectWeapon(4);
+      if (e.code === 'Digit6') this.selectWeapon(5);
       if (e.code === 'KeyG') this.toggleGyro();
     });
 
     window.addEventListener('keyup', (e) => {
+      if (e.code === 'Tab') {
+        e.preventDefault();
+        if (this.callbacks.onScoreboard) this.callbacks.onScoreboard(false);
+        return;
+      }
       this.keys[e.code] = false;
     });
 
     window.addEventListener('mousemove', (e) => {
-      if (!this.pointerLocked || this.paused) return;
-      this.player.yaw -= e.movementX * 0.0022;
-      this.player.pitch = Math.max(-1.35, Math.min(1.35, this.player.pitch - e.movementY * 0.0022));
+      if (!this.pointerLocked || this.paused || !this.player.alive) return;
+      // Smooth FOV-proportional ADS sensitivity (fixes Sniper scope being too fast!)
+      const fovScale = Math.pow(this.camera.fov / this.baseFov, 1.25);
+      const sens = 0.0022 * fovScale;
+      this.player.yaw -= e.movementX * sens;
+      this.player.pitch = Math.max(-1.35, Math.min(1.35, this.player.pitch - e.movementY * sens));
     });
 
     window.addEventListener('mousedown', (e) => {
       if (this.paused) return;
       if (e.button === 0) {
         this.mouseDown = true;
-        if (!WEAPONS[this.weaponIndex].auto) this.tryFire();
+        const w = WEAPONS[this.weaponIndex];
+        if (w.isMelee) this.performMelee();
+        else if (!w.auto) this.tryFire();
       } else if (e.button === 2) {
         this.mouseAds = true;
       }
@@ -510,7 +700,12 @@ export class FPSGame {
     });
 
     document.addEventListener('pointerlockchange', () => {
+      const wasLocked = this.pointerLocked;
       this.pointerLocked = document.pointerLockElement === this.canvas;
+      // Pressing Esc while in Pointer Lock exits lock -> open Haptic Lab / Menu smoothly!
+      if (wasLocked && !this.pointerLocked && !this.paused) {
+        if (this.callbacks.onToggleLab) this.callbacks.onToggleLab();
+      }
     });
   }
 
@@ -552,8 +747,8 @@ export class FPSGame {
 
   applyTouchLook(dx, dy) {
     if (this.paused || !this.player.alive) return;
-    const adsScale = this.adsBlend > 0.35 ? 0.55 : 1.0;
-    const sens = 0.0052 * adsScale;
+    const fovScale = Math.pow(this.camera.fov / this.baseFov, 1.25);
+    const sens = 0.0052 * fovScale;
     this.player.yaw -= dx * sens;
     this.player.pitch = Math.max(-1.35, Math.min(1.35, this.player.pitch - dy * sens));
   }
@@ -730,15 +925,26 @@ export class FPSGame {
     rp.targetYaw = msg.yaw || 0;
     rp.data.crouching = !!msg.crouching;
     rp.data.sliding = !!msg.sliding;
+    if (msg.step) {
+      const dist = this.player.pos.distanceTo(new THREE.Vector3(msg.x, msg.y || 1.7, msg.z));
+      this.ds.playSpatialFootstep(dist);
+    }
   }
 
   onRemoteShoot(msg) {
     if (msg.start && msg.end) {
       const s = new THREE.Vector3(msg.start.x, msg.start.y, msg.start.z);
       const e = new THREE.Vector3(msg.end.x, msg.end.y, msg.end.z);
-      this._spawnTracer(s, e, msg.color || '#ffa800');
-      this.ds.playTone(340, 0.04, 'sawtooth', 0.08);
+      if (!msg.isMelee) {
+        this._spawnTracer(s, e, msg.color || '#ffa800');
+      }
+      const dist = this.player.pos.distanceTo(s);
+      this.ds.playSpatialShot(dist, !!msg.isMelee);
     }
+  }
+
+  onLocalRegen(hp) {
+    this.player.hp = hp;
   }
 
   onLocalDamaged(hp, damage) {
@@ -842,9 +1048,81 @@ export class FPSGame {
     this.ds.setPlayerLeds(ledMasks[bars] ?? 0x1f);
   }
 
+  performMelee() {
+    const now = performance.now();
+    if (this.paused || !this.player.alive) return;
+    if (now - this.lastMeleeTime < 380) return;
+
+    this.lastMeleeTime = now;
+    this.meleeAnimTimer = 0.28;
+    this.reloading = false;
+    this.player.sprintToggle = false;
+
+    // Raycast close-range knife slash (3.1m)
+    const shootable = [];
+    for (const t of this.targets) {
+      if (t.downUntil <= now) shootable.push(...t.meshes);
+    }
+    for (const b of this.barrels) {
+      if (b.alive) shootable.push(b.mesh);
+    }
+    for (const rp of this.remotePlayers.values()) {
+      if (rp.group.visible) shootable.push(...rp.meshes);
+    }
+
+    this.raycaster.setFromCamera(new THREE.Vector2(0, 0), this.camera);
+    this.raycaster.far = 3.2;
+    const hits = this.raycaster.intersectObjects(shootable, false);
+    this.raycaster.far = Infinity;
+
+    let hitAny = false;
+    let hitHead = false;
+
+    if (hits.length > 0) {
+      const hit = hits[0];
+      hitAny = true;
+      this._spawnImpactSparks(hit.point, '#f43f5e', 14);
+
+      if (hit.object.userData.remotePlayerId) {
+        const isHead = hit.object.userData.targetType === 'head';
+        hitHead = isHead;
+        const dmg = isHead ? 110 : 65;
+        if (this.net && this.net.inRoom) {
+          this.net.sendHitPlayer(hit.object.userData.remotePlayerId, dmg, isHead, 'KARAMBIT-X', true);
+        }
+      } else if (hit.object.userData.barrel) {
+        this._explodeBarrel(hit.object.userData.barrel, true);
+      } else if (hit.object.userData.target) {
+        const target = hit.object.userData.target;
+        const isHead = hit.object.userData.targetType === 'head';
+        hitHead = isHead;
+        target.hp -= isHead ? 110 : 65;
+        if (target.hp <= 0) {
+          target.downUntil = now + 3200;
+          target.group.visible = false;
+          this.stats.score += 200;
+        }
+      }
+    }
+
+    this.ds.playKnifeSound(hitAny);
+    this.ds.pulseHaptic(hitAny ? 0.55 : 0.14, hitAny ? 0.95 : 0.45, hitAny ? 95 : 55);
+    if (hitAny && this.callbacks.onHit) this.callbacks.onHit(hitHead);
+
+    if (this.net && this.net.inRoom) {
+      const p = this.player.pos;
+      this.net.sendShoot(
+        { x: p.x, y: p.y, z: p.z },
+        { x: p.x, y: p.y, z: p.z },
+        '#f43f5e',
+        true
+      );
+    }
+  }
+
   startReload() {
     const w = WEAPONS[this.weaponIndex];
-    if (this.reloading || this.ammo[this.weaponIndex] >= w.magSize) return;
+    if (w.isMelee || this.reloading || this.ammo[this.weaponIndex] >= w.magSize) return;
     const now = performance.now();
     this.reloading = true;
     this.autoReloadAt = 0;
@@ -863,6 +1141,10 @@ export class FPSGame {
   tryFire() {
     const now = performance.now();
     const w = WEAPONS[this.weaponIndex];
+    if (w.isMelee) {
+      this.performMelee();
+      return;
+    }
     if (this.reloading || !this.player.alive) return;
     const interval = 60000 / w.rpm;
     if (now - this.lastFireTime < interval) return;
@@ -1069,9 +1351,12 @@ export class FPSGame {
     // Always poll DualSense so Haptic Lab telemetry stays live even when paused!
     this.ds.poll();
 
-    // Options button toggles Haptic Lab
+    // Options button toggles Haptic Lab; Touchpad / Create toggles Scoreboard
     if (this.ds.justPressed('options')) {
       if (this.callbacks.onToggleLab) this.callbacks.onToggleLab();
+    }
+    if (this.ds.justPressed('touchpad') || this.ds.justPressed('create')) {
+      if (this.callbacks.onScoreboard) this.callbacks.onScoreboard('toggle');
     }
 
     if (!this.paused && this.player.alive) {
@@ -1080,7 +1365,7 @@ export class FPSGame {
     }
 
     // Stream local state to online multiplayer room (~25Hz)
-    if (this.net && this.net.connected) {
+    if (this.net && this.net.inRoom) {
       this.net.sendState({
         x: this.player.pos.x,
         y: this.player.pos.y,
@@ -1090,7 +1375,9 @@ export class FPSGame {
         crouching: this.player.crouching,
         sliding: this.player.sliding,
         weaponIndex: this.weaponIndex,
+        step: this.pendingStepSync,
       });
+      this.pendingStepSync = false;
     }
 
     this._updateWorld(dt, now);
@@ -1109,24 +1396,23 @@ export class FPSGame {
   _updatePlayer(dt, now) {
     const inp = this.ds.input;
 
-    // Look via Right Stick
+    // Look via Right Stick (FOV-scaled so Sniper ADS is smooth!)
+    const fovScale = Math.pow(this.camera.fov / this.baseFov, 1.2);
     if (Math.abs(inp.rx) > 0 || Math.abs(inp.ry) > 0) {
-      const adsScale = (this.mouseAds || inp.l2 > 0.35) ? 0.55 : 1.0;
       const curve = (v) => Math.sign(v) * Math.pow(Math.abs(v), 1.45);
-      this.player.yaw -= curve(inp.rx) * this.lookSens * adsScale * dt;
+      this.player.yaw -= curve(inp.rx) * this.lookSens * fovScale * dt;
       this.player.pitch = Math.max(
         -1.35,
-        Math.min(1.35, this.player.pitch - curve(inp.ry) * this.lookSens * 0.8 * adsScale * dt)
+        Math.min(1.35, this.player.pitch - curve(inp.ry) * this.lookSens * 0.8 * fovScale * dt)
       );
     }
 
     // Optional DualSense Gyro Aim (from WebHID IMU)
     if (this.gyroEnabled && inp.hidConnected) {
-      const gScale = (this.mouseAds || inp.l2 > 0.35) ? 0.65 : 1.0;
-      this.player.yaw += inp.gyro.y * this.gyroSens * gScale * dt;
+      this.player.yaw += inp.gyro.y * this.gyroSens * fovScale * dt;
       this.player.pitch = Math.max(
         -1.35,
-        Math.min(1.35, this.player.pitch + inp.gyro.x * this.gyroSens * gScale * dt)
+        Math.min(1.35, this.player.pitch + inp.gyro.x * this.gyroSens * fovScale * dt)
       );
     }
 
@@ -1225,21 +1511,28 @@ export class FPSGame {
       }
 
       const mobileSprint = !!(this.mobile && this.mobile.autoSprint);
-      const sprinting = (!!this.keys['ShiftLeft'] || this.player.sprintToggle || mobileSprint) && pushingForward && !isAdsNow && !this.player.crouching;
+      // Toggle Sprint works identically for L3 AND Keyboard Shift!
+      const sprinting = (this.player.sprintToggle || mobileSprint) && pushingForward && !isAdsNow && !this.player.crouching;
       this.player.sprinting = sprinting;
 
-      speed = this.player.crouching ? 4.2 : sprinting ? 11.2 : 6.8;
+      const weaponMult = WEAPONS[this.weaponIndex].moveSpeedMult || 1.0;
+      speed = (this.player.crouching ? 4.2 : sprinting ? 11.2 : 6.8) * weaponMult;
       moveVec
         .addScaledVector(right, moveX)
         .addScaledVector(forward, -moveZ);
     }
 
-    this.player.pos.x += moveVec.x * speed * dt;
-    this.player.pos.z += moveVec.z * speed * dt;
+    const nextX = this.player.pos.x + moveVec.x * speed * dt;
+    const nextZ = this.player.pos.z + moveVec.z * speed * dt;
+    const footY = this.player.pos.y - (this.player.sliding ? 0.82 : this.player.crouching ? 1.1 : 1.7);
 
-    // Arena bounds
-    this.player.pos.x = Math.max(-24, Math.min(24, this.player.pos.x));
-    this.player.pos.z = Math.max(-22, Math.min(22, this.player.pos.z));
+    // Resolve 3D cover box collisions (allows walking over low ledges / ramps!)
+    const resolved = this._resolveHorizontalCollision(nextX, nextZ, footY);
+    const bound = this.mapMode === 'ffa' ? 23.2 : 24;
+    const boundZMin = this.mapMode === 'ffa' ? -23.2 : -22;
+    const boundZMax = this.mapMode === 'ffa' ? 23.2 : 22;
+    this.player.pos.x = Math.max(-bound, Math.min(bound, resolved.x));
+    this.player.pos.z = Math.max(boundZMin, Math.min(boundZMax, resolved.z));
 
     // Detect tactile surface pad under player
     let surface = 'CONCRETE';
@@ -1275,9 +1568,13 @@ export class FPSGame {
       this.ds.pulseHaptic(0.2, 0.15, 65);
     }
 
-    // Gravity & landing impact haptic
-    const targetEye = this.player.sliding ? 0.82 : this.player.crouching ? 1.1 : 1.7;
-    if (!this.player.grounded) {
+    // Gravity, ramps, 2nd floor deck & landing impact haptic
+    const eyeH = this.player.sliding ? 0.82 : this.player.crouching ? 1.1 : 1.7;
+    const floorY = this._getFloorY(this.player.pos.x, this.player.pos.z, this.player.pos.y - eyeH);
+    const targetEye = floorY + eyeH;
+
+    if (this.player.pos.y > targetEye + 0.28 || !this.player.grounded) {
+      this.player.grounded = false;
       this.player.vel.y -= 18.5 * dt;
       this.player.pos.y += this.player.vel.y * dt;
       if (this.player.pos.y <= targetEye) {
@@ -1285,20 +1582,23 @@ export class FPSGame {
         this.player.pos.y = targetEye;
         this.player.vel.y = 0;
         this.player.grounded = true;
-        this.ds.pulseHaptic(impact * 0.8, impact * 0.35, 110);
-        this.screenShake = Math.min(0.08, this.screenShake + impact * 0.04);
+        if (impact > 0.25) {
+          this.ds.pulseHaptic(impact * 0.8, impact * 0.35, 110);
+          this.screenShake = Math.min(0.08, this.screenShake + impact * 0.04);
+        }
       }
     } else {
-      this.player.pos.y += (targetEye - this.player.pos.y) * Math.min(1, dt * 16);
+      this.player.pos.y += (targetEye - this.player.pos.y) * Math.min(1, dt * 18);
     }
 
-    // Footstep haptics scaled by surface texture (paused while sliding — slide has its own friction haptics!)
+    // Footstep haptics + 3D spatial step sync
     const horizSpeed = Math.hypot(moveVec.x, moveVec.z) * speed;
     if (this.player.grounded && !this.player.sliding && horizSpeed > 1.2) {
       this.player.stepAccum += horizSpeed * dt;
       const stepDist = this.player.sprinting ? 2.4 : 2.1;
       if (this.player.stepAccum >= stepDist) {
         this.player.stepAccum = 0;
+        this.pendingStepSync = true;
         if (surfacePreset && surfacePreset !== 'jumppad') {
           this.ds.playPreset(surfacePreset);
         } else {
@@ -1307,12 +1607,13 @@ export class FPSGame {
       }
     }
 
-    // DualSense shortcut buttons
+    // DualSense shortcut buttons (R3 = Quick Melee!)
+    if (this.ds.justPressed('r3')) this.performMelee();
     if (this.ds.justPressed('square')) this.startReload();
     if (this.ds.justPressed('r1') || this.ds.justPressed('triangle')) this.selectWeapon(this.weaponIndex + 1);
     if (this.ds.justPressed('l1')) this.selectWeapon(this.weaponIndex - 1);
     if (this.ds.justPressed('up')) this.toggleGyro();
-    if (this.ds.justPressed('right')) this.resetTargets();
+    if (this.ds.justPressed('right') && this.mapMode === 'range') this.resetTargets();
 
     // Update Camera Transform + CoD Slide Dutch Tilt (roll) + subtle shake
     const targetRoll = this.player.sliding ? -0.11 : 0;
@@ -1395,14 +1696,23 @@ export class FPSGame {
 
     this.weaponHolder.position.x += (targetPos.x - this.weaponHolder.position.x) * Math.min(1, dt * 18);
     this.weaponHolder.position.y += (targetPos.y + Math.sin(bobT) * bobAmt - this.weaponHolder.position.y) * Math.min(1, dt * 18);
-    this.weaponHolder.position.z = targetPos.z + this.recoilOffset;
+    // Reload / Sprint / CoD Slide / Melee Slash animation
+    let meleeRotX = 0, meleeRotY = 0, meleePushZ = 0;
+    if (this.meleeAnimTimer > 0) {
+      this.meleeAnimTimer = Math.max(0, this.meleeAnimTimer - dt);
+      const p = Math.sin((this.meleeAnimTimer / 0.28) * Math.PI);
+      meleeRotX = -0.65 * p;
+      meleeRotY = 1.15 * p;
+      meleePushZ = -0.22 * p;
+    }
 
-    // Reload / Sprint / CoD Slide tac-stance tilt animation
-    const targetRotX = this.reloading ? -0.55 : this.player.sprinting ? -0.18 : this.recoilOffset * 1.4;
-    const targetRotY = this.player.sprinting ? 0.38 : 0;
+    this.weaponHolder.position.z = targetPos.z + this.recoilOffset + meleePushZ;
+
+    const targetRotX = this.reloading ? -0.55 : this.player.sprinting ? -0.18 : this.recoilOffset * 1.4 + meleeRotX;
+    const targetRotY = (this.player.sprinting ? 0.38 : 0) + meleeRotY;
     const targetRotZ = this.reloading ? 0.45 : this.player.sliding ? 0.32 * (1 - adsBlend * 0.7) : this.player.sprinting ? 0.18 : 0;
-    this.weaponHolder.rotation.x += (targetRotX - this.weaponHolder.rotation.x) * Math.min(1, dt * 12);
-    this.weaponHolder.rotation.y += (targetRotY - this.weaponHolder.rotation.y) * Math.min(1, dt * 12);
+    this.weaponHolder.rotation.x += (targetRotX - this.weaponHolder.rotation.x) * Math.min(1, dt * 16);
+    this.weaponHolder.rotation.y += (targetRotY - this.weaponHolder.rotation.y) * Math.min(1, dt * 16);
     this.weaponHolder.rotation.z += (targetRotZ - this.weaponHolder.rotation.z) * Math.min(1, dt * 12);
 
     // Muzzle flash decay
@@ -1481,6 +1791,41 @@ export class FPSGame {
         p.mesh.scale.setScalar(Math.max(0.01, p.life * 1.8));
       }
     }
+  }
+
+  _getFloorY(x, z, currentFootY) {
+    let bestY = 0;
+    for (const s of this.walkSurfaces) {
+      if (x >= s.minX - 0.35 && x <= s.maxX + 0.35 && z >= s.minZ - 0.35 && z <= s.maxZ + 0.35) {
+        const sy = s.getY(x, z);
+        // Step up smoothly if within 0.65m of current feet height
+        if (sy <= currentFootY + 0.65 && sy > bestY) {
+          bestY = sy;
+        }
+      }
+    }
+    return bestY;
+  }
+
+  _resolveHorizontalCollision(x, z, footY) {
+    let rx = x, rz = z;
+    const r = 0.42;
+    for (const b of this.solidBoxes) {
+      // Skip boxes below our feet (we are standing on them) or above our head
+      if (footY >= b.maxY - 0.35 || footY + 1.65 <= b.minY) continue;
+      if (rx + r > b.minX && rx - r < b.maxX && rz + r > b.minZ && rz - r < b.maxZ) {
+        const penL = (rx + r) - b.minX;
+        const penR = b.maxX - (rx - r);
+        const penT = (rz + r) - b.minZ;
+        const penB = b.maxZ - (rz - r);
+        const minPen = Math.min(penL, penR, penT, penB);
+        if (minPen === penL) rx = b.minX - r;
+        else if (minPen === penR) rx = b.maxX + r;
+        else if (minPen === penT) rz = b.minZ - r;
+        else rz = b.maxZ + r;
+      }
+    }
+    return { x: rx, z: rz };
   }
 
   getHudState() {

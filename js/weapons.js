@@ -124,6 +124,33 @@ export const WEAPONS = [
     hapticShot: { heavy: 0.45, crisp: 0.88, duration: 52 },
     postShotPreset: null,
   },
+  {
+    id: 'knife',
+    name: 'KARAMBIT-X',
+    category: 'TACTICAL KNIFE',
+    triggerLabel: 'R2 / V / R3: Chém nhanh • Chạy siêu tốc (+24%)',
+    isMelee: true,
+    moveSpeedMult: 1.24,
+    auto: false,
+    rpm: 150,
+    magSize: 1,
+    reloadMs: 1,
+    damage: 65,
+    meleeRange: 3.1,
+    pellets: 1,
+    spread: 0,
+    adsSpread: 0,
+    recoilPitch: 0.01,
+    recoilKick: 0,
+    adsFov: 72,
+    lightbar: { r: 244, g: 63, b: 94 },
+    accentHex: '#f43f5e',
+    triggerR: { mode: 'off', p1: 0, p2: 0, p3: 0 },
+    triggerL: { mode: 'off', p1: 0, p2: 0, p3: 0 },
+    fireThreshold: 0.35,
+    hapticShot: { heavy: 0.25, crisp: 0.9, duration: 60 },
+    postShotPreset: null,
+  },
 ];
 
 /**
@@ -250,6 +277,20 @@ export function buildWeaponMesh(weapon) {
     addBox(0.085, 0.085, 0.04, 0, 0, -0.54, accentMat); // barrel clamp ring
     addBox(0.09, 0.12, 0.14, 0, -0.11, -0.12, gripMat); // ammo box
     addRedDotSight(0.05, -0.06);
+  } else if (weapon.id === 'knife') {
+    // Sleek tactical karambit / combat knife
+    addBox(0.026, 0.036, 0.14, 0, -0.03, 0.02, gripMat); // handle
+    addBox(0.032, 0.042, 0.022, 0, -0.025, -0.055, darkMetal); // guard
+    // Blade + glowing plasma edge
+    const blade = addBox(0.008, 0.034, 0.22, 0, -0.018, -0.17, gunBody);
+    blade.rotation.x = 0.06;
+    const edge = addBox(0.011, 0.008, 0.21, 0, -0.034, -0.17, accentMat);
+    edge.rotation.x = 0.06;
+    // Pommel ring
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.019, 0.0045, 8, 16), accentMat);
+    ring.position.set(0, -0.03, 0.105);
+    ring.rotation.y = Math.PI / 2;
+    root.add(ring);
   }
 
   // Muzzle flash sprite/mesh at barrel tip

@@ -54,6 +54,7 @@ export class MobileTouchController {
     const btnSlide = this.root.querySelector('#mBtnSlide');
     const btnReload = this.root.querySelector('#mBtnReload');
     const btnWeapon = this.root.querySelector('#mBtnWeapon');
+    const btnMelee = this.root.querySelector('#mBtnMelee');
 
     // Left Virtual Joystick
     joyZone.addEventListener('touchstart', (e) => {
@@ -196,5 +197,13 @@ export class MobileTouchController {
       e.preventDefault();
       if (this.callbacks.onNextWeapon) this.callbacks.onNextWeapon();
     }, { passive: false });
+
+    // Quick Melee Knife
+    if (btnMelee) {
+      btnMelee.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        if (this.callbacks.onMelee) this.callbacks.onMelee();
+      }, { passive: false });
+    }
   }
 }

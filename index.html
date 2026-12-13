@@ -38,15 +38,31 @@
       </div>
 
       <div class="hud-actions">
-        <button id="btnRoomCopy" class="btn-chip hidden">🌐 ROOM: -- (Copy Link)</button>
-        <button id="btnToggleTouch" class="btn-chip">📱 Touch UI</button>
+        <button id="btnRoomCopy" class="btn-chip hidden">🌐 ROOM: --</button>
+        <button id="btnToggleTouch" class="btn-chip">📱 Touch</button>
         <button id="btnFullscreen" class="btn-chip">⛶</button>
-        <button id="btnConnectTop" class="btn-chip btn-accent">⚡ WebHID PS5</button>
-        <button id="btnOpenLab" class="btn-chip">🎛️ Lab <kbd>Tab</kbd></button>
+        <button id="btnConnectTop" class="btn-chip btn-accent">⚡ PS5 WebHID</button>
+        <button id="btnOpenLab" class="btn-chip">🎛️ Lab <kbd>Esc</kbd></button>
       </div>
     </div>
 
-    <!-- Multiplayer 4-Player Scoreboard & Killfeed -->
+    <!-- Tab Full Scoreboard Overlay -->
+    <div id="scoreboardOverlay" class="scoreboard-overlay hidden">
+      <div class="scoreboard-card">
+        <div class="sb-header">
+          <h3>BẢNG ĐIỂM FREE-FOR-ALL</h3>
+          <span id="sbRoomInfo">OFFLINE</span>
+        </div>
+        <table class="sb-table">
+          <thead>
+            <tr><th>Người chơi</th><th>Kills</th><th>Deaths</th><th>K/D</th><th>HP</th></tr>
+          </thead>
+          <tbody id="sbBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Compact Corner Killfeed & Mini Roster -->
     <div id="mpBoard" class="mp-board hidden"></div>
     <div id="killfeed" class="killfeed"></div>
 
@@ -131,60 +147,36 @@
     </div>
   </div>
 
-  <!-- Start / Pause Welcome Overlay -->
+  <!-- Clean Compact Login & Live Room List Overlay -->
   <div id="startOverlay" class="overlay">
-    <div class="modal-card start-card">
-      <div class="brand-tag">PLAYSTATION 5 DUALSENSE • 3D FPS TEST RANGE</div>
-      <h1>DUALSENSE RANGE 3D</h1>
-      <p class="subtitle">
-        Phòng tập bắn 3D chuyên test đầy đủ tính năng tay cầm PS5: <strong>Adaptive Triggers (L2/R2)</strong>,
-        <strong>Dual Haptic Motors</strong>, <strong>RGB Lightbar</strong>, <strong>5 Player LEDs</strong>,
-        <strong>Gyro Aim 6 trục</strong> và <strong>bề mặt phản hồi xúc giác</strong>.
-      </p>
-
-      <div class="mp-lobby-box">
-        <div class="mp-inputs">
-          <input id="inpPlayerName" type="text" maxlength="14" placeholder="Tên của bạn (VD: Player 1)" />
-          <input id="inpRoomCode" type="text" maxlength="8" placeholder="Mã phòng (VD: ARENA1)" value="ARENA1" />
-          <button id="btnRandomRoom" class="btn-chip" title="Tạo mã phòng ngẫu nhiên">🎲 Ngẫu nhiên</button>
+    <div class="modal-card start-card compact-start">
+      <div class="start-head">
+        <div>
+          <div class="brand-tag">4P ONLINE FFA • PS5 DUALSENSE</div>
+          <h1>DUALSENSE RANGE 3D</h1>
         </div>
-        <div class="connect-box">
-          <button id="btnJoinOnline" class="btn-primary">
-            🌐 Vào Phòng Online (Tối đa 4 người)
-          </button>
-          <button id="btnConnectHid" class="btn-secondary">
-            🎮 Kết nối PS5 DualSense (WebHID)
-          </button>
-          <button id="btnPlayNow" class="btn-secondary">
-            ▶ Tập bắn 1 mình (Offline)
-          </button>
+        <button id="btnConnectHid" class="btn-chip btn-accent">🎮 Kết nối PS5 WebHID</button>
+      </div>
+
+      <div class="mp-inputs">
+        <input id="inpPlayerName" type="text" maxlength="14" placeholder="Nhập tên của bạn..." />
+        <button id="btnCreateRoom" class="btn-primary btn-sm">＋ Tạo phòng mới</button>
+        <button id="btnPlayNow" class="btn-secondary btn-sm">Tập bắn (Offline)</button>
+      </div>
+
+      <div class="room-list-panel">
+        <div class="room-list-head">
+          <span>PHÒNG ĐANG MỞ (FREE-FOR-ALL • TỐI ĐA 4 NGƯỜI)</span>
+          <span id="roomCountBadge" class="mini-badge">0 phòng</span>
+        </div>
+        <div id="roomListBox" class="room-list-box">
+          <div class="room-empty">Đang tải danh sách phòng...</div>
         </div>
       </div>
-      <p id="hidHint" class="hint-text">
-        💡 Dùng <strong>Chrome / Edge</strong> trên PC (cắm cáp USB-C hoặc Bluetooth). Nhấn nút WebHID để mở khoá kháng lực cò L2/R2, đèn Lightbar & Gyro Aim.
-      </p>
 
-      <div class="controls-grid">
-        <div class="ctrl-group">
-          <h3>Tay cầm PS5 DualSense</h3>
-          <ul>
-            <li><span>L-Stick / L3</span> Di chuyển / Chạy nhanh</li>
-            <li><span>R-Stick / ▲ D-Pad</span> Ngắm / Bật tắt Gyro Aim</li>
-            <li><span>L2 / R2</span> Ngắm ADS / Bắn (Adaptive Trigger)</li>
-            <li><span>□ Square / × Cross</span> Nạp đạn / Nhảy</li>
-            <li><span>L1 / R1 / △</span> Đổi 5 loại súng</li>
-            <li><span>Options</span> Mở Haptic Test Lab</li>
-          </ul>
-        </div>
-        <div class="ctrl-group">
-          <h3>Chuột & Bàn phím (Dự phòng)</h3>
-          <ul>
-            <li><span>W A S D / Shift</span> Di chuyển / Chạy</li>
-            <li><span>Chuột / Trái / Phải</span> Ngắm / Bắn / ADS</li>
-            <li><span>1 – 5 / R / Space</span> Đổi súng / Nạp đạn / Nhảy</li>
-            <li><span>Tab</span> Mở Haptic Test Lab</li>
-          </ul>
-        </div>
+      <div class="quick-keys">
+        <span><b>PS5:</b> L3 Chạy • ○ Trượt • R3 Dao • L1/R1 Đổi súng • Options Lab</span>
+        <span><b>PC:</b> Shift Chạy • C Trượt • V / 6 Dao • Tab Bảng điểm • Esc Lab</span>
       </div>
     </div>
   </div>
@@ -347,6 +339,7 @@
       <button id="mBtnSlide" class="m-btn m-btn-slide">💨<br>TRƯỢT</button>
       <button id="mBtnReload" class="m-btn m-btn-reload">🔄</button>
       <button id="mBtnWeapon" class="m-btn m-btn-weapon">🔫</button>
+      <button id="mBtnMelee" class="m-btn m-btn-melee">🔪</button>
     </div>
   </div>
 
